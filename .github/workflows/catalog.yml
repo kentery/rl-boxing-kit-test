@@ -1,0 +1,83 @@
+name: Refresh test glove catalog
+on:
+  schedule:
+    - cron: '4,14,24,34,44,54 * * * *'
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: test-glove-catalog
+  cancel-in-progress: false
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      pages: read
+    outputs:
+      changed: ${{ steps.fetch.outputs.changed }}
+    steps:
+      - id: fetch
+        name: Validate the pre-filtered catalog before publishing
+        env:
+          SOURCE: ${{ secrets.BOXING_SOURCE }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os, re, time, urllib.request, urllib.error
+          source=os.environ['SOURCE'].strip()
+          if not source.startswith("https://"): raise SystemExit('Missing catalog endpoint')
+          def read(url):
+              with urllib.request.urlopen(url,timeout=15) as req:
+                  if req.status!=200: raise SystemExit('Catalog unavailable')
+                  return req.read(8193).decode('ascii')
+          def check(data):
+              f=data.split('|')
+              if len(data)>8192 or f[0]!='BXG1' or f[-1]!='END' or len(f)<5: raise SystemExit('Malformed catalog')
+              if not all(re.fullmatch('[0-9]{1,10}',n) for n in f[1:4]): raise SystemExit('Bad metadata')
+              if int(f[3])!=len(f)-5 or int(f[3])>256 or not 0<int(f[1])<=2147483647: raise SystemExit('Invalid count')
+              codes=set()
+              for row in f[4:-1]:
+                  if not re.fullmatch('[0-9]{1,10}-[0-9]{1,10}~1[01]{4}',row) or row[:-6] in codes: raise SystemExit('Bad entry')
+                  codes.add(row[:-6])
+              return f
+          try:
+              content=read(source)
+          except Exception:
+              raise SystemExit('Cannot download current snapshot')
+          current=check(content)
+          now=int(time.time())
+          if abs(now-int(current[2]))>300: raise SystemExit('Source expired')
+          try:
+              old=check(read("https://kentery.github.io/rl-boxing-kit-test/kit.txt"))
+          except urllib.error.HTTPError as err:
+              if err.code!=404: raise
+              old=None
+          if old:
+              if int(current[1])<int(old[1]): raise SystemExit('Older snapshot')
+              if current[1]==old[1]:
+                  if current[3:]!=old[3:]: raise SystemExit('Conflicting snapshot')
+                  if now-int(old[2])<43200: raise SystemExit(0)
+          os.mkdir('dist')
+          with open('dist/kit.txt','w',encoding='ascii') as f: f.write(content)
+          with open('dist/robots.txt','w') as f: f.write('User-agent: *\nDisallow: /\n')
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f: print('changed=yes',file=f)
+          PY
+      - if: steps.fetch.outputs.changed == 'yes'
+        uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b
+        with:
+          path: dist
+          retention-days: 1
+  publish:
+    needs: build
+    if: needs.build.outputs.changed == 'yes'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+    steps:
+      - uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e
