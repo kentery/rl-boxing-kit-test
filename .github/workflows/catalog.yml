@@ -1,5 +1,8 @@
 name: Refresh test glove catalog
 on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/catalog.yml']
   schedule:
     - cron: '4,14,24,34,44,54 * * * *'
   workflow_dispatch:
@@ -20,7 +23,7 @@ jobs:
       - id: fetch
         name: Validate the pre-filtered catalog before publishing
         env:
-          SOURCE: ${{ secrets.BOXING_SOURCE }}
+          SOURCE: https://boxing.black1otus.cv/kit.txt
         shell: bash
         run: |
           set -euo pipefail
@@ -58,7 +61,7 @@ jobs:
               if int(current[1])<int(old[1]): raise SystemExit('Older snapshot')
               if current[1]==old[1]:
                   if current[3:]!=old[3:]: raise SystemExit('Conflicting snapshot')
-                  if now-int(old[2])<43200: raise SystemExit(0)
+                  if now-int(old[2])<43200 and os.environ.get('GITHUB_EVENT_NAME')!='push': raise SystemExit(0)
           os.mkdir('dist')
           with open('dist/kit.txt','w',encoding='ascii') as f: f.write(content)
           with open('dist/robots.txt','w') as f: f.write('User-agent: *\nDisallow: /\n')
